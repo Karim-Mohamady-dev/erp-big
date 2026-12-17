@@ -66,3 +66,5 @@ node core/domain.test.js       # 21 اختبارًا — طبقة الدومين
 ## المكدّس باختصار
 
 Next.js (App Router + TypeScript) للواجهة وAPI، وSupabase (Postgres + Auth + RLS + Storage) لقاعدة البيانات والمصادقة، واستضافة تُحسم قبل الإطلاق التجاري (انظر ملاحظة Vercel أعلاه). البداية بطبقات مجانية، والترقية عند أول عملاء دافعين. المبررات والتفاصيل في [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+<!-- Supabase production deploy trigger: 2026-12-17 -->
