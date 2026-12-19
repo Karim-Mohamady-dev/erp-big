@@ -56,7 +56,10 @@ const ROLE_PERMISSIONS = {
   sales: ['customers.*', 'sales_invoices.*', 'products.view'],
   warehouse: ['products.*', 'warehouses.*', 'stock_movements.*'],
   hr: ['employees.*', 'payroll.*'],
-  viewer: ['*.view'],
+  // Explicit list, NOT '*.view': that would match employees.view/payroll.view
+  // and leak salaries. Mirrors seed_company_defaults() in db/schema.sql.
+  viewer: ['reports.view', 'customers.view', 'suppliers.view', 'products.view',
+    'sales_invoices.view', 'purchase_invoices.view', 'journal.view'],
 };
 
 const ROLES = Object.keys(ROLE_PERMISSIONS);

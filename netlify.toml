@@ -1,0 +1,9 @@
+# استضافة تطبيق ERP على Netlify (مجاني، يسمح بالاستخدام التجاري)
+# عند الاستيراد من GitHub: Netlify يقرأ هذا الملف تلقائيًا.
+# متغير البيئة المطلوب في إعدادات الموقع: NEXT_PUBLIC_SUPABASE_ANON_KEY
+[build]
+  base = "app-web"
+  command = "npm run build"
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"

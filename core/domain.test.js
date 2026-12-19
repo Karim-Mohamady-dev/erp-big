@@ -91,6 +91,9 @@ test('permission strings match schema seed semantics', () => {
   assert.strictEqual(hasPermission('warehouse', 'stock_movements.create'), true);
   assert.strictEqual(hasPermission('viewer', 'reports.view'), true);
   assert.strictEqual(hasPermission('viewer', 'invoices.create'), false);
+  // Viewer must never see salaries: explicit list, not '*.view'
+  assert.strictEqual(hasPermission('viewer', 'payroll.view'), false);
+  assert.strictEqual(hasPermission('viewer', 'employees.view'), false);
   assert.strictEqual(hasPermission('hr', 'payroll.create'), true);
   assert.strictEqual(hasPermission('hr', 'reports.view'), false);
 });
