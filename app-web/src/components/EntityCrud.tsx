@@ -8,9 +8,11 @@ import { money, num } from "@/lib/format";
 export interface FieldDef {
   key: string;
   label: string;
-  type?: "text" | "number" | "email" | "tel" | "select";
+  type?: "text" | "number" | "email" | "tel" | "select" | "date";
   required?: boolean;
   options?: { value: string; label: string }[];
+  /** قيمة تُرسل عند ترك الحقل فارغًا بدل null (لأعمدة NOT NULL ذات قيمة افتراضية في المخطط) */
+  defaultValue?: string;
   placeholder?: string;
   dir?: "ltr" | "rtl";
 }
@@ -19,6 +21,7 @@ export interface ColumnDef {
   key: string;
   label: string;
   format?: "money" | "number" | "text";
+  labels?: Record<string, string>;
 }
 
 type Row = Record<string, string | number | boolean | null>;
@@ -99,8 +102,10 @@ export default function EntityCrud({
           return;
         }
         payload[field.key] = v;
+      } else if (field.type === "select") {
+        payload[field.key] = raw || field.options?.[0]?.value || null;
       } else {
-        payload[field.key] = raw === "" ? null : raw;
+        payload[field.key] = raw === "" ? (field.defaultValue ?? null) : raw;
       }
     }
     setBusy(true);
@@ -118,7 +123,7 @@ export default function EntityCrud({
   }
 
   async function remove(row: Row) {
-    if (!confirm(`حذف «${String(row.name ?? "")}» نهائيًا؟`)) return;
+    if (!confirm(`حذف «${String(row.name ?? row.full_name ?? "")}» نهائيًا؟`)) return;
     const { error: err } = await getSupabase()
       .from(table)
       .delete()
@@ -182,11 +187,14 @@ export default function EntityCrud({
                   <tr key={String(row.id)}>
                     {columns.map((c) => (
                       <td key={c.key}>
-                        {c.format === "money"
-                          ? money(Number(row[c.key] ?? 0), cur)
-                          : c.format === "number"
-                            ? num(Number(row[c.key] ?? 0))
-                            : String(row[c.key] ?? "—")}
+                        {c.labels
+                          ? (c.labels[String(row[c.key] ?? "")] ??
+                            String(row[c.key] ?? "—"))
+                          : c.format === "money"
+                            ? money(Number(row[c.key] ?? 0), cur)
+                            : c.format === "number"
+                              ? num(Number(row[c.key] ?? 0))
+                              : String(row[c.key] ?? "—")}
                       </td>
                     ))}
                     <td style={{ whiteSpace: "nowrap" }}>
@@ -209,7 +217,7 @@ export default function EntityCrud({
         <div className="modal-backdrop" onClick={() => setShowForm(false)}>
           <div className="card modal" onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0 }}>
-              {editing ? `تعديل: ${String(editing.name ?? "")}` : `إضافة إلى ${title}`}
+              {editing ? `تعديل: ${String(editing.name ?? editing.full_name ?? "")}` : `إضافة إلى ${title}`}
             </h3>
             <form onSubmit={submit}>
               <div className="form-grid">

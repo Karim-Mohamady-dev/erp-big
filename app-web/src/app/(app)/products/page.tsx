@@ -33,7 +33,8 @@ export default function ProductsPage() {
             { value: "raw_material", label: "مادة خام" },
           ],
         },
-        { key: "unit", label: "الوحدة", placeholder: "قطعة" },
+        // unit في المخطط NOT NULL بقيمة افتراضية 'قطعة' — إرسال null يفشل الحفظ
+        { key: "unit", label: "الوحدة", placeholder: "قطعة", defaultValue: "قطعة" },
         { key: "cost_price", label: "سعر التكلفة", type: "number" },
         { key: "sale_price", label: "سعر البيع", type: "number" },
         { key: "tax_rate", label: "نسبة الضريبة %", type: "number" },

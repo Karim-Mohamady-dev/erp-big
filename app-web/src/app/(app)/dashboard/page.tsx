@@ -159,6 +159,21 @@ export default function DashboardPage() {
 
           <div
             style={{
+              display: "flex",
+              gap: 10,
+              flexWrap: "wrap",
+              marginTop: 16,
+            }}
+          >
+            <Link href="/sales/new" className="btn small">+ فاتورة مبيعات</Link>
+            <Link href="/employees" className="btn ghost small">الموظفون</Link>
+            <Link href="/payroll" className="btn ghost small">الرواتب</Link>
+            <Link href="/treasury" className="btn ghost small">الخزينة</Link>
+            <Link href="/agents" className="btn ghost small">اسأل النظام والوكلاء</Link>
+          </div>
+
+          <div
+            style={{
               display: "grid",
               gap: 16,
               marginTop: 16,

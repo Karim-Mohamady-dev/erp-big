@@ -16,6 +16,10 @@ const NAV = [
   { href: "/purchases", label: "فواتير المشتريات" },
   { href: "/expenses", label: "المصروفات" },
   { href: "/approvals", label: "الاعتمادات" },
+  { href: "/employees", label: "الموظفون" },
+  { href: "/payroll", label: "الرواتب" },
+  { href: "/treasury", label: "الخزينة والمدفوعات" },
+  { href: "/agents", label: "الوكلاء الأذكياء" },
   { href: "/reports", label: "التقارير" },
   { href: "/settings", label: "الإعدادات" },
 ];

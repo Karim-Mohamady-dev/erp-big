@@ -62,6 +62,8 @@ export default function ExpensesPage() {
     const amount = Number(form.amount);
     if (!form.description.trim()) return setError("وصف المصروف مطلوب");
     if (!amount || amount <= 0) return setError("اكتب مبلغًا صحيحًا أكبر من صفر");
+    // expense_date في المخطط NOT NULL — إرسال "" يفشل بخطأ تاريخ خام
+    if (!form.expense_date) return setError("اختر تاريخ المصروف");
     setBusy(true);
     const supabase = getSupabase();
     const needsApproval = amount > threshold;

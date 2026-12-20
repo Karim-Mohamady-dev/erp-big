@@ -18,6 +18,8 @@ export default function SettingsPage() {
     currency: "EGP",
   });
   const [taxRate, setTaxRate] = useState("14");
+  const [invoicePrefix, setInvoicePrefix] = useState("INV-");
+  const [purchasePrefix, setPurchasePrefix] = useState("PUR-");
   const [threshold, setThreshold] = useState("50000");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -41,11 +43,14 @@ export default function SettingsPage() {
         .from("settings")
         .select("key, value")
         .eq("company_id", company.id)
-        .in("key", ["default_tax_rate", "expense_approval_threshold"]);
+        .in("key", ["default_tax_rate", "expense_approval_threshold", "invoice_prefix", "purchase_invoice_prefix"]);
       for (const row of data ?? []) {
         if (row.key === "default_tax_rate") setTaxRate(String(row.value));
         if (row.key === "expense_approval_threshold")
           setThreshold(String(row.value));
+        if (row.key === "invoice_prefix") setInvoicePrefix(String(row.value));
+        if (row.key === "purchase_invoice_prefix")
+          setPurchasePrefix(String(row.value));
       }
     })();
   }, [company]);
@@ -90,6 +95,18 @@ export default function SettingsPage() {
           key: "expense_approval_threshold",
           value: Number(threshold) || 0,
           description: "حد اعتماد المصروفات",
+        },
+        {
+          company_id: company.id,
+          key: "invoice_prefix",
+          value: invoicePrefix.trim() || "INV-",
+          description: "بادئة ترقيم فواتير المبيعات",
+        },
+        {
+          company_id: company.id,
+          key: "purchase_invoice_prefix",
+          value: purchasePrefix.trim() || "PUR-",
+          description: "بادئة ترقيم فواتير المشتريات",
         },
         {
           company_id: company.id,
@@ -169,6 +186,24 @@ export default function SettingsPage() {
               step="any"
               value={taxRate}
               onChange={(e) => setTaxRate(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            بادئة ترقيم فواتير المبيعات
+            <input
+              className="input"
+              dir="ltr"
+              value={invoicePrefix}
+              onChange={(e) => setInvoicePrefix(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            بادئة ترقيم فواتير المشتريات
+            <input
+              className="input"
+              dir="ltr"
+              value={purchasePrefix}
+              onChange={(e) => setPurchasePrefix(e.target.value)}
             />
           </label>
           <label className="field">

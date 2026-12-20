@@ -6,6 +6,7 @@ import { getSupabase } from "@/lib/supabase";
 import { useCompany } from "@/lib/company-context";
 import { money, round2, today } from "@/lib/format";
 import {
+  nextInvoiceNumber,
   postJournalEntry,
   purchaseInvoiceLines,
   salesInvoiceLines,
@@ -112,11 +113,34 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
       setError(kind === "sales" ? "اختر العميل أولًا" : "اختر المورد أولًا");
       return;
     }
+    // حرّاس تطابق قيود المخطط حتى لا يفشل الحفظ بخطأ قاعدة بيانات خام:
+    // invoice_date NOT NULL، وdue_date >= invoice_date،
+    // وdiscount_amount/tax_rate >= 0.
+    if (!date) {
+      setError("اختر تاريخ الفاتورة");
+      return;
+    }
+    if (dueDate && dueDate < date) {
+      setError("تاريخ الاستحقاق لا يمكن أن يسبق تاريخ الفاتورة");
+      return;
+    }
+    if (discount < 0 || discount > totals.subtotal) {
+      setError("الخصم لا يمكن أن يكون سالبًا أو أكبر من إجمالي السطور");
+      return;
+    }
     const valid = lines.filter(
-      (l) => l.description.trim() && l.quantity > 0 && l.unit_price >= 0,
+      (l) =>
+        l.description.trim() &&
+        l.quantity > 0 &&
+        l.unit_price >= 0 &&
+        l.tax_rate >= 0,
     );
     if (!valid.length) {
       setError("أضف سطرًا واحدًا على الأقل بوصف وكمية");
+      return;
+    }
+    if (totals.total <= 0) {
+      setError("إجمالي الفاتورة صفر — لا يمكن ترحيلها محاسبيًا");
       return;
     }
     setBusy(true);
@@ -124,30 +148,42 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
     const table = kind === "sales" ? "sales_invoices" : "purchase_invoices";
     const itemsTable =
       kind === "sales" ? "sales_invoice_items" : "purchase_invoice_items";
-    const prefix = kind === "sales" ? "INV" : "PUR";
-    const invoiceNumber = `${prefix}-${Date.now().toString(36).toUpperCase()}`;
-
-    const { data: invoice, error: invErr } = await supabase
-      .from(table)
-      .insert({
-        company_id: company.id,
-        [kind === "sales" ? "customer_id" : "supplier_id"]: partyId,
-        invoice_number: invoiceNumber,
-        invoice_date: date,
-        due_date: dueDate || null,
-        status: kind === "sales" ? "issued" : "received",
-        currency: company.currency,
-        subtotal: totals.subtotal,
-        discount_amount: round2(discount),
-        tax_amount: totals.tax,
-        total: totals.total,
-        paid_amount: 0,
-        notes: notes || null,
-      })
-      .select("id")
-      .single();
-    if (invErr) {
-      setError(invErr.message);
+    // ترقيم تسلسلي لكل شركة (بادئة من الإعدادات) مع إعادة محاولة عند التعارض
+    let invoice: { id: string } | null = null;
+    let invoiceNumber = "";
+    let invErr: { message: string } | null = null;
+    for (let attempt = 0; attempt < 5 && !invoice; attempt++) {
+      invoiceNumber = await nextInvoiceNumber(company.id, kind);
+      const res = await supabase
+        .from(table)
+        .insert({
+          company_id: company.id,
+          [kind === "sales" ? "customer_id" : "supplier_id"]: partyId,
+          invoice_number: invoiceNumber,
+          invoice_date: date,
+          due_date: dueDate || null,
+          status: kind === "sales" ? "issued" : "received",
+          currency: company.currency,
+          subtotal: totals.subtotal,
+          discount_amount: round2(discount),
+          tax_amount: totals.tax,
+          total: totals.total,
+          paid_amount: 0,
+          notes: notes || null,
+        })
+        .select("id")
+        .single();
+      if (!res.error) invoice = res.data;
+      else {
+        invErr = res.error;
+        const duplicate =
+          res.error.message.includes("duplicate") ||
+          res.error.message.includes("unique");
+        if (!duplicate) break;
+      }
+    }
+    if (!invoice) {
+      setError(invErr?.message ?? "تعذّر إنشاء الفاتورة");
       setBusy(false);
       return;
     }
@@ -162,7 +198,8 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
           product_id: l.product_id || null,
           description: l.description.trim(),
           quantity: l.quantity,
-          unit_price: l.unit_price,
+          // عمود سعر الوحدة في المخطط: unit_price للمبيعات وunit_cost للمشتريات
+          [kind === "sales" ? "unit_price" : "unit_cost"]: l.unit_price,
           discount_amount: 0,
           tax_rate: l.tax_rate,
           tax_amount: lineTax,
