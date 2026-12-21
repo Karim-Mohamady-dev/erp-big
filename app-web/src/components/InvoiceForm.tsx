@@ -12,6 +12,7 @@ import {
   salesInvoiceLines,
 } from "@/lib/accounting";
 import type { Party, Product } from "@/lib/types";
+import { resolveLineTax } from "@/lib/invoice-tax";
 
 interface Line {
   product_id: string;
@@ -36,11 +37,14 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
   ]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadingData, setLoadingData] = useState(true);
+  const [companyTax, setCompanyTax] = useState(14);
 
   const partyTable = kind === "sales" ? "customers" : "suppliers";
 
   useEffect(() => {
     if (!company) return;
+    setLoadingData(true);
     const supabase = getSupabase();
     void (async () => {
       const [{ data: ps }, { data: prs }, { data: settings }] =
@@ -66,9 +70,14 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
       setParties((ps as Party[]) ?? []);
       setProducts((prs as Product[]) ?? []);
       const tax = Number(settings?.[0]?.value ?? 14);
-      if (!Number.isNaN(tax)) {
-        setLines((ls) => ls.map((l) => ({ ...l, tax_rate: tax })));
+      if (!Number.isNaN(tax) && tax >= 0) {
+        setCompanyTax(tax);
+        // السطور الحرة فقط تأخذ ضريبة الشركة؛ سطر منتج مضبوط لا يُلمس
+        setLines((ls) =>
+          ls.map((l) => (l.product_id ? l : { ...l, tax_rate: tax })),
+        );
       }
+      setLoadingData(false);
     })();
   }, [company, partyTable]);
 
@@ -98,7 +107,9 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
               unit_price: product
                 ? Number(kind === "sales" ? product.sale_price : product.cost_price)
                 : l.unit_price,
-              tax_rate: product ? Number(product.tax_rate) : l.tax_rate,
+              tax_rate: product
+                ? resolveLineTax(product.tax_rate, companyTax)
+                : l.tax_rate,
             }
           : l,
       ),
@@ -302,11 +313,13 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
               required
             >
               <option value="">
-                {parties.length
-                  ? "— اختر —"
-                  : kind === "sales"
-                    ? "لا عملاء بعد: أضف عميلًا أولًا"
-                    : "لا موردين بعد: أضف موردًا أولًا"}
+                {loadingData
+                  ? "جارٍ تحميل البيانات…"
+                  : parties.length
+                    ? "— اختر —"
+                    : kind === "sales"
+                      ? "لا عملاء بعد: أضف عميلًا أولًا"
+                      : "لا موردين بعد: أضف موردًا أولًا"}
               </option>
               {parties.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -370,7 +383,7 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
                       value={l.product_id}
                       onChange={(e) => pickProduct(idx, e.target.value)}
                     >
-                      <option value="">— بند حر —</option>
+                      <option value="">{loadingData ? "جارٍ تحميل المنتجات…" : "— بند حر —"}</option>
                       {products.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name} (متوفر {p.quantity_on_hand})
@@ -470,7 +483,7 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
           onClick={() =>
             setLines((ls) => [
               ...ls,
-              { product_id: "", description: "", quantity: 1, unit_price: 0, tax_rate: 14 },
+              { product_id: "", description: "", quantity: 1, unit_price: 0, tax_rate: companyTax },
             ])
           }
         >
@@ -522,8 +535,12 @@ export default function InvoiceForm({ kind }: { kind: "sales" | "purchases" }) {
             rows={2}
           />
         </label>
-        <button className="btn" disabled={busy}>
-          {busy ? "جارٍ الحفظ والترحيل…" : "حفظ الفاتورة وترحيلها"}
+        <button className="btn" disabled={busy || loadingData}>
+          {loadingData
+            ? "جارٍ تحميل البيانات…"
+            : busy
+              ? "جارٍ الحفظ والترحيل…"
+              : "حفظ الفاتورة وترحيلها"}
         </button>
       </form>
     </div>

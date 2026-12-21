@@ -4,8 +4,10 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { getSupabase } from "@/lib/supabase";
 import { useCompany } from "@/lib/company-context";
 import { money, today } from "@/lib/format";
-import { postJournalEntry } from "@/lib/accounting";
+import { postJournalEntry, reverseJournalEntries } from "@/lib/accounting";
+import { deleteExpenseWithReversal } from "@/lib/expense-deletion";
 import { STATUS_AR, type Expense } from "@/lib/types";
+import { ConfirmDialog } from "@/components/Dialog";
 
 const CATEGORIES = ["إيجار", "مرافق", "رواتب", "نقل وشحن", "تسويق", "صيانة", "أخرى"];
 
@@ -17,6 +19,8 @@ export default function ExpensesPage() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Expense | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({
     description: "",
@@ -106,6 +110,20 @@ export default function ExpensesPage() {
     }
 
     if (form.paid && !needsApproval) {
+      // حركة خزينة مرتبطة بالمصروف حتى تظهر في الخزينة والرصيد
+      const { error: payErr } = await supabase.from("payments").insert({
+        company_id: company.id,
+        direction: "payment",
+        expense_id: expense.id,
+        amount,
+        currency: company.currency,
+        payment_date: form.expense_date,
+        method: form.payment_method,
+        status: "completed",
+        notes: `مصروف: ${form.description.trim()}`,
+        created_by: user?.id ?? null,
+      });
+      if (payErr) setError(`حُفظ المصروف لكن فشل تسجيل حركة الخزينة: ${payErr.message}`);
       const cashCode = form.payment_method === "cash" ? "1010" : "1020";
       const { error: jeErr } = await postJournalEntry({
         companyId: company.id,
@@ -126,14 +144,65 @@ export default function ExpensesPage() {
     await load();
   }
 
+  /**
+   * حذف مصروف: عكس قيده المرحَّل بقيد عكسي أولًا (وإلا بقي أثره في
+   * القوائم المالية بعد حذف الصف)، ثم إلغاء حركات الخزينة المرتبطة،
+   * ثم حذف الصف أخيرًا — الترتيب وإيقاف العملية عند أي فشل في
+   * expense-deletion.ts. العكس idempotent: إعادة المحاولة بعد فشل
+   * لاحق لا تعكس قيدًا عُكس من قبل (reverseJournalEntries يختار
+   * posted بلا reversed_entry_id فقط، على نمط رفض الاعتماد).
+   */
   async function remove(row: Expense) {
-    if (!confirm(`حذف مصروف «${row.description}»؟`)) return;
-    const { error: err } = await getSupabase()
-      .from("expenses")
-      .delete()
-      .eq("id", row.id);
-    if (err) setError(err.message);
-    else await load();
+    if (!company || deletingId) return;
+    setPendingDelete(null);
+    setError("");
+    setNotice("");
+    setDeletingId(row.id);
+    const supabase = getSupabase();
+    const result = await deleteExpenseWithReversal({
+      reverseJournal: () =>
+        reverseJournalEntries({
+          companyId: company.id,
+          referenceType: "expense",
+          referenceId: row.id,
+          description: `عكس قيد مصروف محذوف: ${row.description}`,
+          reversalReferenceType: "expense_reversal",
+        }),
+      cancelTreasury: async () => {
+        const { error: payErr } = await supabase
+          .from("payments")
+          .update({ status: "cancelled" })
+          .eq("company_id", company.id)
+          .eq("expense_id", row.id)
+          .eq("status", "completed");
+        return payErr?.message ?? null;
+      },
+      deleteExpense: async () => {
+        const { data: deleted, error: err } = await supabase
+          .from("expenses")
+          .delete()
+          .eq("id", row.id)
+          .eq("company_id", company.id)
+          .select("id");
+        if (err) return err.message;
+        // RLS قد يمنع الحذف بصمت (صفر صفوف) — لا ندّعي نجاحًا لم يحدث
+        return deleted?.length
+          ? null
+          : "تعذّر حذف المصروف (ربما لا تملك الصلاحية).";
+      },
+    });
+    setDeletingId(null);
+    if (result.ok) {
+      setNotice(
+        `حُذف مصروف «${row.description}» وعُكس قيده إن كان مرحَّلًا وأُلغيت حركة خزينته إن وُجدت.`,
+      );
+    } else {
+      setError(
+        `لم يُحذف المصروف «${row.description}»: ${result.warnings.join(" ")} ` +
+          "صف المصروف باقٍ — عالج السبب وأعد المحاولة (لن يُعكس القيد مرتين).",
+      );
+    }
+    await load();
   }
 
   const cur = company?.currency === "EGP" ? "ج.م" : (company?.currency ?? "");
@@ -187,8 +256,12 @@ export default function ExpensesPage() {
                       </span>
                     </td>
                     <td>
-                      <button className="btn danger small" onClick={() => void remove(r)}>
-                        حذف
+                      <button
+                        className="btn danger small"
+                        disabled={deletingId === r.id}
+                        onClick={() => setPendingDelete(r)}
+                      >
+                        {deletingId === r.id ? "جارٍ الحذف…" : "حذف"}
                       </button>
                     </td>
                   </tr>
@@ -198,6 +271,17 @@ export default function ExpensesPage() {
           </div>
         )}
       </div>
+
+      {pendingDelete && (
+        <ConfirmDialog
+          title="حذف مصروف"
+          message={`حذف مصروف «${pendingDelete.description}» بمبلغ ${money(pendingDelete.amount, cur)} نهائيًا؟ سيُعكس قيده المحاسبي بقيد عكسي وتُلغى حركة الخزينة المرتبطة إن وُجدت.`}
+          confirmLabel="حذف"
+          danger
+          onConfirm={() => void remove(pendingDelete)}
+          onCancel={() => setPendingDelete(null)}
+        />
+      )}
 
       {showForm && (
         <div className="modal-backdrop" onClick={() => setShowForm(false)}>

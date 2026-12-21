@@ -7,6 +7,7 @@ import { useCompany } from "@/lib/company-context";
 import { money } from "@/lib/format";
 import { postJournalEntry } from "@/lib/accounting";
 import { STATUS_AR, type Approval, type Expense } from "@/lib/types";
+import { ConfirmDialog, ReasonDialog } from "@/components/Dialog";
 
 const ENTITY_AR: Record<string, string> = {
   expense: "مصروف",
@@ -43,6 +44,10 @@ export default function ApprovalsPage() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [pendingDecision, setPendingDecision] = useState<{
+    row: Approval;
+    decision: "approved" | "rejected";
+  } | null>(null);
 
   const load = useCallback(async () => {
     if (!company) return;
@@ -137,6 +142,14 @@ export default function ApprovalsPage() {
     if (!company) return warnings;
     const supabase = getSupabase();
     const expense = expenses.get(row.entity_id);
+
+    // إلغاء حركات الخزينة المرتبطة (القيد يُعكس أدناه بقيد عكسي)
+    await supabase
+      .from("payments")
+      .update({ status: "cancelled" })
+      .eq("company_id", company.id)
+      .eq("expense_id", row.entity_id)
+      .eq("status", "completed");
 
     const { data: updated, error: expErr } = await supabase
       .from("expenses")
@@ -268,27 +281,49 @@ export default function ApprovalsPage() {
     if (expErr) warnings.push(`تعذّر تحديث حالة المصروف لمدفوع: ${expErr.message}`);
     else if (!updated?.length)
       warnings.push("تعذّر تحديث حالة المصروف لمدفوع (ربما لا تملك الصلاحية).");
+
+    // حركة خزينة مرتبطة بالمصروف المعتمد حتى تظهر في الخزينة والرصيد
+    // (فحص الوجود يمنع التكرار عند إعادة المحاولة)
+    const { data: existingPay } = await supabase
+      .from("payments")
+      .select("id")
+      .eq("company_id", company.id)
+      .eq("expense_id", expense.id)
+      .eq("status", "completed");
+    if (!existingPay?.length) {
+      const { error: payErr } = await supabase.from("payments").insert({
+        company_id: company.id,
+        direction: "payment",
+        expense_id: expense.id,
+        amount: Number(expense.amount),
+        currency: company.currency,
+        payment_date: expense.expense_date,
+        method: expense.payment_method ?? "cash",
+        status: "completed",
+        notes: `مصروف: ${expense.description}`,
+      });
+      if (payErr)
+        warnings.push(`تعذّر تسجيل حركة الخزينة للمصروف: ${payErr.message}`);
+    }
     return warnings;
   }
 
-  async function decide(row: Approval, decision: "approved" | "rejected") {
-    if (!company || busyId) return;
+  function decisionLabel(row: Approval): string {
     const expense = expenses.get(row.entity_id);
-    const label =
-      row.entity_type === "expense" && expense
-        ? `مصروف «${expense.description}»`
-        : `طلب ${ENTITY_AR[row.entity_type] ?? row.entity_type}`;
-    let notes: string | null = null;
-    if (decision === "rejected") {
-      const reason = prompt(
-        `رفض ${label}؟ سيُلغى المصروف ولن يُدفع (ويُعكس قيده إن كان مرحَّلًا من قبل).\nسبب الرفض (اختياري):`,
-        "",
-      );
-      if (reason === null) return;
-      notes = reason.trim() || null;
-    } else if (!confirm(`اعتماد ${label}؟`)) {
-      return;
-    }
+    return row.entity_type === "expense" && expense
+      ? `مصروف «${expense.description}»`
+      : `طلب ${ENTITY_AR[row.entity_type] ?? row.entity_type}`;
+  }
+
+  async function decide(
+    row: Approval,
+    decision: "approved" | "rejected",
+    reason = "",
+  ) {
+    if (!company || busyId) return;
+    setPendingDecision(null);
+    const notes: string | null =
+      decision === "rejected" ? reason.trim() || null : null;
 
     setError("");
     setNotice("");
@@ -417,14 +452,14 @@ export default function ApprovalsPage() {
                         <button
                           className="btn small"
                           disabled={busyId === r.id}
-                          onClick={() => void decide(r, "approved")}
+                          onClick={() => setPendingDecision({ row: r, decision: "approved" })}
                         >
                           {busyId === r.id ? "جارٍ التنفيذ…" : "اعتماد"}
                         </button>
                         <button
                           className="btn danger small"
                           disabled={busyId === r.id}
-                          onClick={() => void decide(r, "rejected")}
+                          onClick={() => setPendingDecision({ row: r, decision: "rejected" })}
                         >
                           رفض
                         </button>
@@ -484,6 +519,32 @@ export default function ApprovalsPage() {
           renderTable(decided, false)
         )}
       </div>
+      {pendingDecision?.decision === "approved" && (
+        <ConfirmDialog
+          title="اعتماد طلب"
+          message={`اعتماد ${decisionLabel(pendingDecision.row)}؟ سيُرحَّل قيد المصروف ويصبح مدفوعًا الآن.`}
+          confirmLabel="اعتماد"
+          busy={busyId === pendingDecision.row.id}
+          onConfirm={() =>
+            void decide(pendingDecision.row, "approved")
+          }
+          onCancel={() => setPendingDecision(null)}
+        />
+      )}
+      {pendingDecision?.decision === "rejected" && (
+        <ReasonDialog
+          title="رفض طلب"
+          message={`رفض ${decisionLabel(pendingDecision.row)}؟ سيُلغى المصروف ولن يُدفع (ويُعكس قيده إن كان مرحَّلًا من قبل).`}
+          confirmLabel="رفض"
+          reasonLabel="سبب الرفض (اختياري)"
+          danger
+          busy={busyId === pendingDecision.row.id}
+          onConfirm={(reason) =>
+            void decide(pendingDecision.row, "rejected", reason)
+          }
+          onCancel={() => setPendingDecision(null)}
+        />
+      )}
     </div>
   );
 }

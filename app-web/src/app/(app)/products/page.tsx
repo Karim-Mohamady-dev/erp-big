@@ -37,7 +37,7 @@ export default function ProductsPage() {
         { key: "unit", label: "الوحدة", placeholder: "قطعة", defaultValue: "قطعة" },
         { key: "cost_price", label: "سعر التكلفة", type: "number" },
         { key: "sale_price", label: "سعر البيع", type: "number" },
-        { key: "tax_rate", label: "نسبة الضريبة %", type: "number" },
+        { key: "tax_rate", label: "نسبة الضريبة %", type: "number", defaultNumber: 14, placeholder: "14" },
         { key: "quantity_on_hand", label: "الكمية المتوفرة", type: "number" },
         { key: "reorder_level", label: "حد إعادة الطلب", type: "number" },
       ]}

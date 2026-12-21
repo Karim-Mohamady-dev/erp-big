@@ -55,6 +55,12 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   }, [loading, user, company, router]);
 
   if (!isConfigured) return <SetupNotice />;
+  // صفحات الطباعة نظيفة على الشاشة أيضًا: بلا قائمة جانبية ولا هيكل تطبيق
+  if (pathname.endsWith("/print")) {
+    if (loading || !user || !company)
+      return <div className="empty" style={{ paddingTop: 120 }}>جارٍ التحميل…</div>;
+    return <main className="main print-main">{children}</main>;
+  }
   if (loading || !user || !company) {
     return <div className="empty" style={{ paddingTop: 120 }}>جارٍ التحميل…</div>;
   }

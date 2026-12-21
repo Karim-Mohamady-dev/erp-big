@@ -11,6 +11,7 @@ import {
   reversePayment,
 } from "@/lib/accounting";
 import { canReversePayment } from "@/lib/payment-reversal";
+import { ConfirmDialog, ModalShell, ReasonDialog } from "@/components/Dialog";
 import {
   PAYMENT_METHOD_AR,
   STATUS_AR,
@@ -28,6 +29,16 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
   const [busyId, setBusyId] = useState("");
   const [busyPaymentId, setBusyPaymentId] = useState("");
   const [loading, setLoading] = useState(true);
+  const [payTarget, setPayTarget] = useState<Invoice | null>(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payMethod, setPayMethod] = useState("cash");
+  const [payError, setPayError] = useState("");
+  const [payBusy, setPayBusy] = useState(false);
+  const [reverseTarget, setReverseTarget] = useState<{
+    inv: Invoice;
+    payment: Payment;
+  } | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<Invoice | null>(null);
 
   const table = kind === "sales" ? "sales_invoices" : "purchase_invoices";
   const partyTable = kind === "sales" ? "customers" : "suppliers";
@@ -77,20 +88,27 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
     void load();
   }, [load]);
 
-  async function recordPayment(inv: Invoice) {
-    if (!company) return;
+  function openPayment(inv: Invoice) {
     const remaining = round2(Number(inv.total) - Number(inv.paid_amount));
-    const raw = prompt(
-      `المتبقي ${money(remaining)} — اكتب مبلغ الدفعة:`,
-      String(remaining),
-    );
-    if (raw === null) return;
-    const amount = round2(Number(raw));
+    setPayTarget(inv);
+    setPayAmount(String(remaining));
+    setPayMethod("cash");
+    setPayError("");
+  }
+
+  async function recordPayment() {
+    if (!company || !payTarget || payBusy) return;
+    const inv = payTarget;
+    const remaining = round2(Number(inv.total) - Number(inv.paid_amount));
+    const amount = round2(Number(payAmount));
     if (!amount || amount <= 0 || amount > remaining + 0.005) {
-      setError("مبلغ غير صحيح أو أكبر من المتبقي");
+      setPayError(
+        `مبلغ غير صحيح — اكتب مبلغًا أكبر من صفر ولا يتجاوز المتبقي ${money(remaining)}`,
+      );
       return;
     }
-    const method = confirm("الدفع نقدًا؟ (إلغاء = تحويل بنكي)") ? "cash" : "bank";
+    const method = payMethod;
+    setPayBusy(true);
     const supabase = getSupabase();
     const partyId = String(inv[partyKey as keyof Invoice]);
     const { data: payment, error: payErr } = await supabase
@@ -108,7 +126,8 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
       .select("id")
       .single();
     if (payErr) {
-      setError(payErr.message);
+      setPayBusy(false);
+      setPayError(payErr.message);
       return;
     }
     const newPaid = round2(Number(inv.paid_amount) + amount);
@@ -136,7 +155,13 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
               { code: cashCode, debit: 0, credit: amount },
             ],
     });
+    setPayBusy(false);
+    setPayTarget(null);
     if (jeErr) setError(`سُجلت الدفعة لكن فشل القيد: ${jeErr}`);
+    else
+      setNotice(
+        `سُجلت دفعة ${money(amount)} على فاتورة ${inv.invoice_number}`,
+      );
     await load();
   }
 
@@ -145,20 +170,20 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
    * عكس دفعة: تُعلَّم ملغاة (لا حذف)، ويُعكس قيدها بقيد عكسي، وينقص
    * مدفوع الفاتورة — بعد عكس كل دفعاتها يمكن إلغاء الفاتورة نفسها.
    */
-  async function reverseOnePayment(inv: Invoice, payment: Payment) {
+  async function reverseOnePayment(
+    inv: Invoice,
+    payment: Payment,
+    reason: string,
+  ) {
     if (!company || busyPaymentId) return;
+    setReverseTarget(null);
     setError("");
     setNotice("");
-    const reason = prompt(
-      `عكس دفعة ${money(payment.amount)} على فاتورة ${inv.invoice_number}؟\nسيُرحَّل قيد عكسي وينقص مدفوع الفاتورة، ولن تُحذف الدفعة من السجلات.\nسبب العكس (اختياري):`,
-      "",
-    );
-    if (reason === null) return;
     setBusyPaymentId(payment.id);
     const result = await reversePayment({
       companyId: company.id,
       paymentId: payment.id,
-      reason: reason.trim() || undefined,
+      reason: reason || undefined,
     });
     setBusyPaymentId("");
     if (!result.ok) setError(result.error ?? "تعذّر عكس الدفعة");
@@ -185,12 +210,7 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
       );
       return;
     }
-    if (
-      !confirm(
-        `إلغاء فاتورة ${inv.invoice_number}؟ سيُعكس قيدها المحاسبي وتُستعاد كميات المخزون، ولن تُحذف من السجلات.`,
-      )
-    )
-      return;
+    setCancelTarget(null);
     setBusyId(inv.id);
     const supabase = getSupabase();
     const warnings: string[] = [];
@@ -349,7 +369,7 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
                             inv.status !== "cancelled" && (
                               <button
                                 className="btn ghost small"
-                                onClick={() => void recordPayment(inv)}
+                                onClick={() => openPayment(inv)}
                               >
                                 تسجيل دفعة
                               </button>
@@ -370,7 +390,7 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
                             <button
                               className="btn danger small"
                               disabled={busyId === inv.id}
-                              onClick={() => void cancelInvoice(inv)}
+                              onClick={() => setCancelTarget(inv)}
                             >
                               {busyId === inv.id
                                 ? "جارٍ الإلغاء…"
@@ -401,7 +421,7 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
                                   className="btn danger small"
                                   disabled={busyPaymentId === p.id}
                                   onClick={() =>
-                                    void reverseOnePayment(inv, p)
+                                    setReverseTarget({ inv, payment: p })
                                   }
                                 >
                                   {busyPaymentId === p.id
@@ -420,6 +440,102 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
           </div>
         )}
       </div>
+      {payTarget && (
+        <ModalShell
+          title={`تسجيل دفعة — فاتورة ${payTarget.invoice_number}`}
+          onCancel={() => setPayTarget(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void recordPayment();
+            }}
+          >
+            <p style={{ margin: "0 0 14px", lineHeight: 1.8 }}>
+              المتبقي على الفاتورة:{" "}
+              <b>
+                {money(
+                  round2(
+                    Number(payTarget.total) - Number(payTarget.paid_amount),
+                  ),
+                  cur,
+                )}
+              </b>
+            </p>
+            {payError && <div className="error-box">{payError}</div>}
+            <div className="form-grid">
+              <label className="field">
+                مبلغ الدفعة *
+                <input
+                  className="input"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  required
+                  autoFocus
+                />
+              </label>
+              <label className="field">
+                طريقة الدفع
+                <select
+                  className="input"
+                  value={payMethod}
+                  onChange={(e) => setPayMethod(e.target.value)}
+                >
+                  <option value="cash">نقدي</option>
+                  <option value="bank">تحويل بنكي</option>
+                </select>
+              </label>
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button className="btn" disabled={payBusy}>
+                {payBusy ? "جارٍ التسجيل…" : "تسجيل الدفعة"}
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={payBusy}
+                onClick={() => setPayTarget(null)}
+              >
+                إلغاء
+              </button>
+            </div>
+          </form>
+        </ModalShell>
+      )}
+
+      {reverseTarget && (
+        <ReasonDialog
+          title="عكس دفعة"
+          message={`عكس دفعة ${money(reverseTarget.payment.amount, cur)} على فاتورة ${reverseTarget.inv.invoice_number}؟ سيُرحَّل قيد عكسي وينقص مدفوع الفاتورة، ولن تُحذف الدفعة من السجلات.`}
+          confirmLabel="عكس الدفعة"
+          reasonLabel="سبب العكس (اختياري)"
+          danger
+          busy={busyPaymentId === reverseTarget.payment.id}
+          onConfirm={(reason) =>
+            void reverseOnePayment(
+              reverseTarget.inv,
+              reverseTarget.payment,
+              reason,
+            )
+          }
+          onCancel={() => setReverseTarget(null)}
+        />
+      )}
+
+      {cancelTarget && (
+        <ConfirmDialog
+          title="إلغاء فاتورة"
+          message={`إلغاء فاتورة ${cancelTarget.invoice_number}؟ سيُعكس قيدها المحاسبي وتُستعاد كميات المخزون، ولن تُحذف من السجلات.`}
+          confirmLabel="إلغاء الفاتورة"
+          danger
+          busy={busyId === cancelTarget.id}
+          onConfirm={() => void cancelInvoice(cancelTarget)}
+          onCancel={() => setCancelTarget(null)}
+        />
+      )}
     </div>
   );
 }

@@ -16,6 +16,7 @@ import {
   type Party,
   type Payment,
 } from "@/lib/types";
+import { ReasonDialog } from "@/components/Dialog";
 
 const RECEIPT_ACCOUNTS = [
   { code: "4010", label: "إيراد / مبيعات أخرى" },
@@ -45,6 +46,7 @@ export default function TreasuryPage() {
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busyPaymentId, setBusyPaymentId] = useState("");
+  const [reverseTarget, setReverseTarget] = useState<Payment | null>(null);
   const [form, setForm] = useState({
     direction: "receipt" as "receipt" | "payment",
     amount: "",
@@ -88,6 +90,7 @@ export default function TreasuryPage() {
         return customers.find((c) => c.id === p.customer_id)?.name ?? "عميل";
       if (p.supplier_id)
         return suppliers.find((s) => s.id === p.supplier_id)?.name ?? "مورد";
+      if (p.expense_id) return "مصروف";
       return "—";
     },
     [customers, suppliers],
@@ -204,20 +207,16 @@ export default function TreasuryPage() {
    * عكس حركة: تُعلَّم ملغاة (لا حذف)، ويُعكس قيدها بقيد عكسي، وتخرج
    * من رصيد الخزينة، وينقص مدفوع الفاتورة المرتبطة إن وجدت.
    */
-  async function reverseOnePayment(p: Payment) {
+  async function reverseOnePayment(p: Payment, reason: string) {
     if (!company || busyPaymentId) return;
+    setReverseTarget(null);
     setError("");
     setNotice("");
-    const reason = prompt(
-      `عكس ${p.direction === "receipt" ? "قبض" : "صرف"} ${money(p.amount)} بتاريخ ${p.payment_date}؟\nسيُرحَّل قيد عكسي وتخرج الحركة من رصيد الخزينة، ولن تُحذف من السجلات.\nسبب العكس (اختياري):`,
-      "",
-    );
-    if (reason === null) return;
     setBusyPaymentId(p.id);
     const result = await reversePayment({
       companyId: company.id,
       paymentId: p.id,
-      reason: reason.trim() || undefined,
+      reason: reason || undefined,
     });
     setBusyPaymentId("");
     if (!result.ok) setError(result.error ?? "تعذّر عكس الحركة");
@@ -339,7 +338,7 @@ export default function TreasuryPage() {
                         <button
                           className="btn danger small"
                           disabled={busyPaymentId === p.id}
-                          onClick={() => void reverseOnePayment(p)}
+                          onClick={() => setReverseTarget(p)}
                         >
                           {busyPaymentId === p.id
                             ? "جارٍ العكس…"
@@ -467,6 +466,18 @@ export default function TreasuryPage() {
             </form>
           </div>
         </div>
+      )}
+      {reverseTarget && (
+        <ReasonDialog
+          title="عكس حركة خزينة"
+          message={`عكس ${reverseTarget.direction === "receipt" ? "قبض" : "صرف"} ${money(reverseTarget.amount, cur)} بتاريخ ${reverseTarget.payment_date}؟ سيُرحَّل قيد عكسي وتخرج الحركة من رصيد الخزينة، ولن تُحذف من السجلات.`}
+          confirmLabel="عكس الحركة"
+          reasonLabel="سبب العكس (اختياري)"
+          danger
+          busy={busyPaymentId === reverseTarget.id}
+          onConfirm={(reason) => void reverseOnePayment(reverseTarget, reason)}
+          onCancel={() => setReverseTarget(null)}
+        />
       )}
     </div>
   );

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { getSupabase } from "@/lib/supabase";
 import { useCompany } from "@/lib/company-context";
 import { money, num } from "@/lib/format";
+import { ConfirmDialog } from "@/components/Dialog";
 
 export interface FieldDef {
   key: string;
@@ -13,6 +14,8 @@ export interface FieldDef {
   options?: { value: string; label: string }[];
   /** قيمة تُرسل عند ترك الحقل فارغًا بدل null (لأعمدة NOT NULL ذات قيمة افتراضية في المخطط) */
   defaultValue?: string;
+  /** قيمة رقمية افتراضية عند ترك الحقل فارغًا (بدل صفر) وتُعبَّأ في نموذج الإنشاء */
+  defaultNumber?: number;
   placeholder?: string;
   dir?: "ltr" | "rtl";
 }
@@ -50,6 +53,7 @@ export default function EntityCrud({
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Row | null>(null);
 
   const load = useCallback(async () => {
     if (!company) return;
@@ -70,7 +74,10 @@ export default function EntityCrud({
 
   function openCreate() {
     setEditing(null);
-    setForm({});
+    const f: Record<string, string> = {};
+    for (const field of fields)
+      if (field.defaultNumber != null) f[field.key] = String(field.defaultNumber);
+    setForm(f);
     setShowForm(true);
   }
 
@@ -96,7 +103,7 @@ export default function EntityCrud({
         return;
       }
       if (field.type === "number") {
-        const v = raw === "" ? 0 : Number(raw);
+        const v = raw === "" ? (field.defaultNumber ?? 0) : Number(raw);
         if (Number.isNaN(v) || v < 0) {
           setError(`${field.label}: اكتب رقمًا صحيحًا غير سالب`);
           return;
@@ -123,7 +130,7 @@ export default function EntityCrud({
   }
 
   async function remove(row: Row) {
-    if (!confirm(`حذف «${String(row.name ?? row.full_name ?? "")}» نهائيًا؟`)) return;
+    setPendingDelete(null);
     const { error: err } = await getSupabase()
       .from(table)
       .delete()
@@ -201,7 +208,7 @@ export default function EntityCrud({
                       <button className="btn ghost small" onClick={() => openEdit(row)}>
                         تعديل
                       </button>{" "}
-                      <button className="btn danger small" onClick={() => void remove(row)}>
+                      <button className="btn danger small" onClick={() => setPendingDelete(row)}>
                         حذف
                       </button>
                     </td>
@@ -212,6 +219,17 @@ export default function EntityCrud({
           </div>
         )}
       </div>
+
+      {pendingDelete && (
+        <ConfirmDialog
+          title="حذف نهائي"
+          message={`حذف «${String(pendingDelete.name ?? pendingDelete.full_name ?? "")}» نهائيًا؟ لا يمكن التراجع عن الحذف.`}
+          confirmLabel="حذف"
+          danger
+          onConfirm={() => void remove(pendingDelete)}
+          onCancel={() => setPendingDelete(null)}
+        />
+      )}
 
       {showForm && (
         <div className="modal-backdrop" onClick={() => setShowForm(false)}>

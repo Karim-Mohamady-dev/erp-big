@@ -11,6 +11,7 @@ import {
   type PayrollItem,
   type PayrollRun,
 } from "@/lib/types";
+import { ConfirmDialog } from "@/components/Dialog";
 
 const MONTHS_AR = [
   "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
@@ -52,6 +53,8 @@ export default function PayrollPage() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [confirmPay, setConfirmPay] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
 
   const selected = runs.find((r) => r.id === selectedId) ?? null;
   const empName = useMemo(
@@ -245,12 +248,7 @@ export default function PayrollPage() {
     if (!items.length) return setError("المسير بلا بنود");
     if (items.some((i) => itemNet(i) < 0))
       return setError("صافي راتب أحد الموظفين سالب — راجع الخصومات");
-    if (
-      !confirm(
-        `صرف ${periodLabel(selected)} بإجمالي صافي ${money(totals.net)}؟ سيُرحَّل قيد الرواتب ويُسجَّل مصروف.`,
-      )
-    )
-      return;
+    setConfirmPay(false);
     setError("");
     setNotice("");
     setBusy(true);
@@ -299,18 +297,40 @@ export default function PayrollPage() {
     }
 
     const warnings: string[] = [];
-    const { error: expErr } = await supabase.from("expenses").insert({
-      company_id: company.id,
-      category: "رواتب",
-      description: periodLabel(selected),
-      amount: totals.net,
-      expense_date: today(),
-      payment_method: method,
-      status: "paid",
-      paid_amount: totals.net,
-      created_by: user?.id ?? null,
-    });
+    const { data: payrollExpense, error: expErr } = await supabase
+      .from("expenses")
+      .insert({
+        company_id: company.id,
+        category: "رواتب",
+        description: periodLabel(selected),
+        amount: totals.net,
+        expense_date: today(),
+        payment_method: method,
+        status: "paid",
+        paid_amount: totals.net,
+        created_by: user?.id ?? null,
+      })
+      .select("id")
+      .single();
     if (expErr) warnings.push(`رُحِّل القيد لكن فشل تسجيل المصروف: ${expErr.message}`);
+
+    // حركة خزينة لصرف الرواتب حتى تظهر في الخزينة والرصيد
+    if (payrollExpense?.id && totals.net > 0) {
+      const { error: payErr } = await supabase.from("payments").insert({
+        company_id: company.id,
+        direction: "payment",
+        expense_id: payrollExpense.id,
+        amount: totals.net,
+        currency: company.currency,
+        payment_date: today(),
+        method,
+        status: "completed",
+        notes: periodLabel(selected),
+        created_by: user?.id ?? null,
+      });
+      if (payErr)
+        warnings.push(`تعذّر تسجيل حركة الخزينة للرواتب: ${payErr.message}`);
+    }
 
     const now = new Date().toISOString();
     const { error: runErr } = await supabase
@@ -363,7 +383,7 @@ export default function PayrollPage() {
 
   async function cancelRun() {
     if (!company || !selected || busy) return;
-    if (!confirm(`إلغاء ${periodLabel(selected)}؟`)) return;
+    setConfirmCancel(false);
     const { error: err } = await getSupabase()
       .from("payroll_runs")
       .update({ status: "cancelled" })
@@ -469,11 +489,19 @@ export default function PayrollPage() {
                 <button className="btn ghost" disabled={busy} onClick={() => void saveItems()}>
                   حفظ التعديلات
                 </button>
-                <button className="btn" disabled={busy} onClick={() => void markPaid()}>
+                <button className="btn" disabled={busy} onClick={() => {
+                    if (!items.length) return setError("المسير بلا بنود");
+                    if (items.some((i) => itemNet(i) < 0))
+                      return setError(
+                        "صافي راتب أحد الموظفين سالب — راجع الخصومات",
+                      );
+                    setError("");
+                    setConfirmPay(true);
+                  }}>
                   صرف الرواتب
                 </button>
                 {selected.status === "draft" && (
-                  <button className="btn danger" disabled={busy} onClick={() => void cancelRun()}>
+                  <button className="btn danger" disabled={busy} onClick={() => setConfirmCancel(true)}>
                     إلغاء المسير
                   </button>
                 )}
@@ -528,6 +556,27 @@ export default function PayrollPage() {
             </div>
           )}
         </div>
+      )}
+      {confirmPay && selected && (
+        <ConfirmDialog
+          title="صرف الرواتب"
+          message={`صرف ${periodLabel(selected)} بإجمالي صافي ${money(totals.net, cur)}؟ سيُرحَّل قيد الرواتب ويُسجَّل مصروف، ولا يمكن تكرار الصرف.`}
+          confirmLabel="صرف الرواتب"
+          busy={busy}
+          onConfirm={() => void markPaid()}
+          onCancel={() => setConfirmPay(false)}
+        />
+      )}
+      {confirmCancel && selected && (
+        <ConfirmDialog
+          title="إلغاء مسير رواتب"
+          message={`إلغاء ${periodLabel(selected)}؟ سيُلغى المسير المسودة ولن يُصرف.`}
+          confirmLabel="إلغاء المسير"
+          danger
+          busy={busy}
+          onConfirm={() => void cancelRun()}
+          onCancel={() => setConfirmCancel(false)}
+        />
       )}
     </div>
   );

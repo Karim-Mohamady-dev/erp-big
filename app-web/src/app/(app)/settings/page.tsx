@@ -5,7 +5,7 @@ import { getSupabase } from "@/lib/supabase";
 import { useCompany } from "@/lib/company-context";
 
 export default function SettingsPage() {
-  const { company, refresh } = useCompany();
+  const { company, refresh, patchCompany } = useCompany();
   const [form, setForm] = useState({
     name: "",
     legal_name: "",
@@ -82,6 +82,18 @@ export default function SettingsPage() {
       setBusy(false);
       return;
     }
+    // اسم الشركة في القائمة الجانبية يتحدث فورًا دون انتظار إعادة الجلب
+    patchCompany({
+      name: form.name.trim(),
+      legal_name: form.legal_name.trim() || null,
+      tax_number: form.tax_number.trim() || null,
+      commercial_register: form.commercial_register.trim() || null,
+      phone: form.phone.trim() || null,
+      email: form.email.trim() || null,
+      city: form.city.trim() || null,
+      address: form.address.trim() || null,
+      currency: form.currency,
+    });
     const { error: setErr } = await supabase.from("settings").upsert(
       [
         {
@@ -150,7 +162,7 @@ export default function SettingsPage() {
       <p className="sub">بيانات شركتك وإعدادات النظام</p>
       {error && <div className="error-box">{error}</div>}
       {notice && <div className="notice-box">{notice}</div>}
-      <form onSubmit={submit} className="card" style={{ maxWidth: 760 }}>
+      <form onSubmit={submit} className="card" style={{ maxWidth: 760 }} autoComplete="off">
         <h3 style={{ marginTop: 0 }}>بيانات الشركة</h3>
         <div className="form-grid">
           {field("name", "اسم الشركة *")}

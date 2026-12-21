@@ -59,7 +59,7 @@ export default function OnboardingPage() {
           ومخزن رئيسي يُجهَّز تلقائيًا.
         </p>
         {error && <div className="error-box">{error}</div>}
-        <form onSubmit={submit}>
+        <form onSubmit={submit} autoComplete="off">
           <label className="field">
             اسم الشركة *
             <input

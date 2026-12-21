@@ -118,6 +118,7 @@ p.sub { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
 @media (max-width: 560px) { .form-grid { grid-template-columns: 1fr; } }
 
 /* ===== طباعة الفاتورة (A4 عربي) ===== */
+.print-main { padding: 28px 16px; background: #f8fafc; min-height: 100vh; }
 .invoice-sheet {
   background: #fff; border: 1px solid var(--line); border-radius: 16px;
   box-shadow: 0 1px 3px rgba(15, 23, 42, .05);
@@ -167,7 +168,7 @@ table.invoice-table th { background: #f1f5f9; font-weight: 800; }
   body { background: #fff; }
   .sidebar, .no-print { display: none !important; }
   .shell { display: block; min-height: auto; }
-  .main { padding: 0; }
+  .main, .print-main { padding: 0; background: #fff; }
   .invoice-sheet {
     border: 0; border-radius: 0; box-shadow: none;
     max-width: none; margin: 0; padding: 0;
