@@ -10,6 +10,7 @@ import {
   reversePayment,
 } from "@/lib/accounting";
 import { canReversePayment } from "@/lib/payment-reversal";
+import { overdraftWarning } from "@/lib/cash-balance";
 import {
   PAYMENT_METHOD_AR,
   STATUS_AR,
@@ -36,6 +37,7 @@ export default function TreasuryPage() {
   const [rows, setRows] = useState<Payment[]>([]);
   const [customers, setCustomers] = useState<Party[]>([]);
   const [suppliers, setSuppliers] = useState<Party[]>([]);
+  const [expenseCats, setExpenseCats] = useState<Map<string, string>>(new Map());
   const [direction, setDirection] = useState<"all" | "receipt" | "payment">("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -62,7 +64,7 @@ export default function TreasuryPage() {
     if (!company) return;
     setLoading(true);
     const supabase = getSupabase();
-    const [{ data, error: err }, { data: cs }, { data: ss }] =
+    const [{ data, error: err }, { data: cs }, { data: ss }, { data: exps }] =
       await Promise.all([
         supabase
           .from("payments")
@@ -72,11 +74,22 @@ export default function TreasuryPage() {
           .order("created_at", { ascending: true }),
         supabase.from("customers").select("*").eq("company_id", company.id),
         supabase.from("suppliers").select("*").eq("company_id", company.id),
+        supabase
+          .from("expenses")
+          .select("id, category")
+          .eq("company_id", company.id),
       ]);
     if (err) setError(err.message);
     else setRows((data as Payment[]) ?? []);
     setCustomers((cs as Party[]) ?? []);
     setSuppliers((ss as Party[]) ?? []);
+    setExpenseCats(
+      new Map(
+        ((exps as { id: string; category: string | null }[]) ?? []).map(
+          (e) => [e.id, e.category ?? ""],
+        ),
+      ),
+    );
     setLoading(false);
   }, [company]);
 
@@ -90,10 +103,17 @@ export default function TreasuryPage() {
         return customers.find((c) => c.id === p.customer_id)?.name ?? "عميل";
       if (p.supplier_id)
         return suppliers.find((s) => s.id === p.supplier_id)?.name ?? "مورد";
-      if (p.expense_id) return "مصروف";
+      if (p.expense_id) {
+        // حركة صرف الرواتب مرتبطة بمصروف رواتب — طرفها الموظفون لا «مصروف»
+        const isPayroll =
+          expenseCats.get(p.expense_id) === "رواتب" ||
+          (p.notes ?? "").startsWith("رواتب") ||
+          (p.reference ?? "").startsWith("رواتب");
+        return isPayroll ? "رواتب/موظفون" : "مصروف";
+      }
       return "—";
     },
-    [customers, suppliers],
+    [customers, suppliers, expenseCats],
   );
 
   // رصيد جارٍ على كل الحركات المكتملة بترتيبها الزمني
@@ -455,6 +475,16 @@ export default function TreasuryPage() {
                   />
                 </label>
               </div>
+              {form.direction === "payment" &&
+                (() => {
+                  const w = overdraftWarning({
+                    movements: rows,
+                    method: form.method,
+                    amount: Number(form.amount) || 0,
+                    currency: cur,
+                  });
+                  return w ? <div className="notice-box">{w}</div> : null;
+                })()}
               <div style={{ display: "flex", gap: 10 }}>
                 <button className="btn" disabled={busy}>
                   {busy ? "جارٍ الحفظ…" : "حفظ وترحيل القيد"}

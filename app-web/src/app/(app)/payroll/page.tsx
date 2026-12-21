@@ -5,9 +5,11 @@ import { getSupabase } from "@/lib/supabase";
 import { useCompany } from "@/lib/company-context";
 import { money, round2, today } from "@/lib/format";
 import { payrollLines, postJournalEntry } from "@/lib/accounting";
+import { overdraftWarning } from "@/lib/cash-balance";
 import {
   STATUS_AR,
   type Employee,
+  type Payment,
   type PayrollItem,
   type PayrollRun,
 } from "@/lib/types";
@@ -55,6 +57,7 @@ export default function PayrollPage() {
   const [busy, setBusy] = useState(false);
   const [confirmPay, setConfirmPay] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [payments, setPayments] = useState<Payment[]>([]);
 
   const selected = runs.find((r) => r.id === selectedId) ?? null;
   const empName = useMemo(
@@ -80,8 +83,11 @@ export default function PayrollPage() {
     if (!company) return;
     setLoading(true);
     const supabase = getSupabase();
-    const [{ data: runRows, error: runErr }, { data: empRows, error: empErr }] =
-      await Promise.all([
+    const [
+      { data: runRows, error: runErr },
+      { data: empRows, error: empErr },
+      { data: payRows },
+    ] = await Promise.all([
         supabase
           .from("payroll_runs")
           .select("*")
@@ -92,7 +98,9 @@ export default function PayrollPage() {
           .select("*")
           .eq("company_id", company.id)
           .order("full_name"),
+        supabase.from("payments").select("*").eq("company_id", company.id),
       ]);
+    setPayments((payRows as Payment[]) ?? []);
     if (runErr || empErr) setError((runErr ?? empErr)?.message ?? "");
     const list = (runRows as PayrollRun[]) ?? [];
     setRuns(list);
@@ -324,6 +332,7 @@ export default function PayrollPage() {
         currency: company.currency,
         payment_date: today(),
         method,
+        reference: periodLabel(selected),
         status: "completed",
         notes: periodLabel(selected),
         created_by: user?.id ?? null,
@@ -560,7 +569,18 @@ export default function PayrollPage() {
       {confirmPay && selected && (
         <ConfirmDialog
           title="صرف الرواتب"
-          message={`صرف ${periodLabel(selected)} بإجمالي صافي ${money(totals.net, cur)}؟ سيُرحَّل قيد الرواتب ويُسجَّل مصروف، ولا يمكن تكرار الصرف.`}
+          message={
+            `صرف ${periodLabel(selected)} بإجمالي صافي ${money(totals.net, cur)}؟ سيُرحَّل قيد الرواتب ويُسجَّل مصروف، ولا يمكن تكرار الصرف.` +
+            (() => {
+              const w = overdraftWarning({
+                movements: payments,
+                method,
+                amount: totals.net,
+                currency: cur,
+              });
+              return w ? ` ${w}` : "";
+            })()
+          }
           confirmLabel="صرف الرواتب"
           busy={busy}
           onConfirm={() => void markPaid()}

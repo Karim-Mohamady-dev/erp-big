@@ -4,9 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { getSupabase } from "@/lib/supabase";
 import { useCompany } from "@/lib/company-context";
-import { money } from "@/lib/format";
+import { money, today } from "@/lib/format";
+import { overdraftWarning } from "@/lib/cash-balance";
 import { postJournalEntry } from "@/lib/accounting";
-import { STATUS_AR, type Approval, type Expense } from "@/lib/types";
+import { STATUS_AR, type Approval, type Expense, type Payment } from "@/lib/types";
 import { ConfirmDialog, ReasonDialog } from "@/components/Dialog";
 
 const ENTITY_AR: Record<string, string> = {
@@ -39,6 +40,7 @@ export default function ApprovalsPage() {
   const { company, user } = useCompany();
   const [rows, setRows] = useState<Approval[]>([]);
   const [expenses, setExpenses] = useState<Map<string, Expense>>(new Map());
+  const [payments, setPayments] = useState<Payment[]>([]);
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -64,6 +66,12 @@ export default function ApprovalsPage() {
       return;
     }
     const approvals = (data as Approval[]) ?? [];
+    // حركات الخزينة لحساب رصيد النقدية/البنك قبل اعتماد صرف كبير
+    const { data: pays } = await supabase
+      .from("payments")
+      .select("*")
+      .eq("company_id", company.id);
+    setPayments((pays as Payment[]) ?? []);
     // المعلّقة أولًا، ثم المحسومة — وكل مجموعة بالأحدث
     approvals.sort((a, b) =>
       a.status === b.status
@@ -297,7 +305,8 @@ export default function ApprovalsPage() {
         expense_id: expense.id,
         amount: Number(expense.amount),
         currency: company.currency,
-        payment_date: expense.expense_date,
+        // تاريخ الحركة يوم الاعتماد/الدفع الفعلي، لا تاريخ المصروف
+        payment_date: today(),
         method: expense.payment_method ?? "cash",
         status: "completed",
         notes: `مصروف: ${expense.description}`,
@@ -349,6 +358,7 @@ export default function ApprovalsPage() {
           "لم يُنفَّذ القرار: إما أن الطلب حُسم بالفعل أو لا تملك صلاحية الاعتماد.",
       );
       setBusyId(null);
+      window.dispatchEvent(new Event("approvals-changed"));
       await load();
       return;
     }
@@ -375,6 +385,8 @@ export default function ApprovalsPage() {
       setNotice("رُفض الطلب.");
     }
     setBusyId(null);
+    // تحديث عدّاد الاعتمادات في القائمة الجانبية فورًا دون تنقّل
+    window.dispatchEvent(new Event("approvals-changed"));
     await load();
   }
 
@@ -522,7 +534,21 @@ export default function ApprovalsPage() {
       {pendingDecision?.decision === "approved" && (
         <ConfirmDialog
           title="اعتماد طلب"
-          message={`اعتماد ${decisionLabel(pendingDecision.row)}؟ سيُرحَّل قيد المصروف ويصبح مدفوعًا الآن.`}
+          message={
+            `اعتماد ${decisionLabel(pendingDecision.row)}؟ سيُرحَّل قيد المصروف ويصبح مدفوعًا الآن.` +
+            (() => {
+              const exp = expenses.get(pendingDecision.row.entity_id);
+              const w = exp
+                ? overdraftWarning({
+                    movements: payments,
+                    method: exp.payment_method ?? "cash",
+                    amount: Number(exp.amount),
+                    currency: cur,
+                  })
+                : null;
+              return w ? ` ${w}` : "";
+            })()
+          }
           confirmLabel="اعتماد"
           busy={busyId === pendingDecision.row.id}
           onConfirm={() =>

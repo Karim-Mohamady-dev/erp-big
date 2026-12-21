@@ -6,7 +6,8 @@ import { useCompany } from "@/lib/company-context";
 import { money, today } from "@/lib/format";
 import { postJournalEntry, reverseJournalEntries } from "@/lib/accounting";
 import { deleteExpenseWithReversal } from "@/lib/expense-deletion";
-import { STATUS_AR, type Expense } from "@/lib/types";
+import { overdraftWarning } from "@/lib/cash-balance";
+import { STATUS_AR, type Expense, type Payment } from "@/lib/types";
 import { ConfirmDialog } from "@/components/Dialog";
 
 const CATEGORIES = ["إيجار", "مرافق", "رواتب", "نقل وشحن", "تسويق", "صيانة", "أخرى"];
@@ -15,6 +16,7 @@ export default function ExpensesPage() {
   const { company, user } = useCompany();
   const [rows, setRows] = useState<Expense[]>([]);
   const [threshold, setThreshold] = useState(50000);
+  const [payments, setPayments] = useState<Payment[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
@@ -35,7 +37,8 @@ export default function ExpensesPage() {
     if (!company) return;
     setLoading(true);
     const supabase = getSupabase();
-    const [{ data, error: err }, { data: settings }] = await Promise.all([
+    const [{ data, error: err }, { data: settings }, { data: pays }] =
+      await Promise.all([
       supabase
         .from("expenses")
         .select("*")
@@ -47,7 +50,9 @@ export default function ExpensesPage() {
         .eq("company_id", company.id)
         .eq("key", "expense_approval_threshold")
         .maybeSingle(),
-    ]);
+        supabase.from("payments").select("*").eq("company_id", company.id),
+      ]);
+    setPayments((pays as Payment[]) ?? []);
     if (err) setError(err.message);
     else setRows((data as Expense[]) ?? []);
     if (settings?.value != null) setThreshold(Number(settings.value));
@@ -104,6 +109,7 @@ export default function ExpensesPage() {
         requested_by: user?.id ?? null,
         request_notes: `مصروف ${form.description.trim()} يتجاوز حد الاعتماد ${money(threshold)}`,
       });
+      window.dispatchEvent(new Event("approvals-changed"));
       setNotice(
         `هذا المصروف أكبر من حد الاعتماد (${money(threshold)})، فأُنشئ طلب اعتماد — لن يُدفع ولن يُرحَّل قيده إلا بعد موافقة المدير.`,
       );
@@ -361,6 +367,17 @@ export default function ExpensesPage() {
                 />
                 مدفوع بالفعل (يُرحَّل قيد محاسبي فورًا)
               </label>
+              {form.paid &&
+                Number(form.amount) <= threshold &&
+                (() => {
+                  const w = overdraftWarning({
+                    movements: payments,
+                    method: form.payment_method,
+                    amount: Number(form.amount) || 0,
+                    currency: cur,
+                  });
+                  return w ? <div className="notice-box">{w}</div> : null;
+                })()}
               {Number(form.amount) > threshold && (
                 <div className="notice-box">
                   هذا المبلغ يتجاوز حد الاعتماد {money(threshold, cur)} — سيُنشأ

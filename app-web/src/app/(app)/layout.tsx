@@ -31,20 +31,28 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     useCompany();
   const [pendingApprovals, setPendingApprovals] = useState(0);
 
-  // عدّاد الاعتمادات المعلّقة بجانب رابطها — يتجدد مع تبديل الشركة أو التنقل
+  // عدّاد الاعتمادات المعلّقة بجانب رابطها — يتجدد مع تبديل الشركة أو
+  // التنقل، وفورًا عند اعتماد/رفض طلب أو إنشاء طلب جديد (حدث
+  // approvals-changed من صفحتي الاعتمادات والمصروفات) دون انتظار تنقّل
   useEffect(() => {
     if (!isConfigured || !company) return;
+    const companyId = company.id;
     let cancelled = false;
-    void getSupabase()
-      .from("approvals")
-      .select("id", { count: "exact", head: true })
-      .eq("company_id", company.id)
-      .eq("status", "pending")
-      .then(({ count }) => {
-        if (!cancelled) setPendingApprovals(count ?? 0);
-      });
+    function refreshCount() {
+      void getSupabase()
+        .from("approvals")
+        .select("id", { count: "exact", head: true })
+        .eq("company_id", companyId)
+        .eq("status", "pending")
+        .then(({ count }) => {
+          if (!cancelled) setPendingApprovals(count ?? 0);
+        });
+    }
+    refreshCount();
+    window.addEventListener("approvals-changed", refreshCount);
     return () => {
       cancelled = true;
+      window.removeEventListener("approvals-changed", refreshCount);
     };
   }, [company, pathname]);
 

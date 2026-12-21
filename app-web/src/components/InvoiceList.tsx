@@ -11,6 +11,7 @@ import {
   reversePayment,
 } from "@/lib/accounting";
 import { canReversePayment } from "@/lib/payment-reversal";
+import { overdraftWarning } from "@/lib/cash-balance";
 import { ConfirmDialog, ModalShell, ReasonDialog } from "@/components/Dialog";
 import {
   PAYMENT_METHOD_AR,
@@ -61,11 +62,11 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
         .eq("company_id", company.id)
         .order("created_at", { ascending: false }),
       supabase.from(partyTable).select("id, name").eq("company_id", company.id),
+      // كل الحركات: دفعات الفواتير للعرض، والكل لحساب رصيد النقدية/البنك
       supabase
         .from("payments")
         .select("*")
         .eq("company_id", company.id)
-        .not(invoiceKey, "is", null)
         .order("payment_date", { ascending: true })
         .order("created_at", { ascending: true }),
     ]);
@@ -348,7 +349,18 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
                         <td>{inv.invoice_date}</td>
                         <td>{money(inv.total, cur)}</td>
                         <td>{money(inv.paid_amount, cur)}</td>
-                        <td>{money(inv.remaining_amount, cur)}</td>
+                        <td>
+                          {inv.status === "cancelled" ? (
+                            <>
+                              {money(0, cur)}{" "}
+                              <span style={{ color: "var(--muted)", fontSize: 12 }}>
+                                (ملغاة)
+                              </span>
+                            </>
+                          ) : (
+                            money(inv.remaining_amount, cur)
+                          )}
+                        </td>
                         <td>
                           <span
                             className={`badge ${inv.status === "paid" ? "" : inv.status === "cancelled" ? "bad" : "warn"}`}
@@ -436,6 +448,44 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
                   );
                 })}
               </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={3}>
+                    <b>الإجمالي (بدون الملغاة)</b>
+                  </td>
+                  <td>
+                    <b>
+                      {money(
+                        rows
+                          .filter((r) => r.status !== "cancelled")
+                          .reduce((s, r) => s + Number(r.total), 0),
+                        cur,
+                      )}
+                    </b>
+                  </td>
+                  <td>
+                    <b>
+                      {money(
+                        rows
+                          .filter((r) => r.status !== "cancelled")
+                          .reduce((s, r) => s + Number(r.paid_amount), 0),
+                        cur,
+                      )}
+                    </b>
+                  </td>
+                  <td>
+                    <b>
+                      {money(
+                        rows
+                          .filter((r) => r.status !== "cancelled")
+                          .reduce((s, r) => s + Number(r.remaining_amount), 0),
+                        cur,
+                      )}
+                    </b>
+                  </td>
+                  <td colSpan={2} />
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}
@@ -463,6 +513,16 @@ export default function InvoiceList({ kind }: { kind: "sales" | "purchases" }) {
               </b>
             </p>
             {payError && <div className="error-box">{payError}</div>}
+            {kind === "purchases" &&
+              (() => {
+                const w = overdraftWarning({
+                  movements: payments,
+                  method: payMethod,
+                  amount: Number(payAmount) || 0,
+                  currency: cur,
+                });
+                return w ? <div className="notice-box">{w}</div> : null;
+              })()}
             <div className="form-grid">
               <label className="field">
                 مبلغ الدفعة *
