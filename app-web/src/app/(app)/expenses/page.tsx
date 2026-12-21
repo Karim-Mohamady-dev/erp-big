@@ -6,6 +6,10 @@ import { useCompany } from "@/lib/company-context";
 import { money, today } from "@/lib/format";
 import { postJournalEntry, reverseJournalEntries } from "@/lib/accounting";
 import { deleteExpenseWithReversal } from "@/lib/expense-deletion";
+import {
+  isPayrollRunExpense,
+  payrollExpenseDeleteBlockMessage,
+} from "@/lib/payroll-reversal";
 import { overdraftWarning } from "@/lib/cash-balance";
 import { STATUS_AR, type Expense, type Payment } from "@/lib/types";
 import { ConfirmDialog } from "@/components/Dialog";
@@ -161,6 +165,14 @@ export default function ExpensesPage() {
   async function remove(row: Expense) {
     if (!company || deletingId) return;
     setPendingDelete(null);
+    // مصروف صرف مسير الرواتب قيده مرجعه المسير لا المصروف، فحذفه
+    // هنا يلغي الخزينة دون عكس قيد المسير — يُمنع ويُوجَّه للرواتب
+    // (انظر payroll-reversal.ts). حارس ثانٍ بعد حارس زر الحذف.
+    if (isPayrollRunExpense(row)) {
+      setNotice("");
+      setError(payrollExpenseDeleteBlockMessage(row.description));
+      return;
+    }
     setError("");
     setNotice("");
     setDeletingId(row.id);
@@ -265,7 +277,18 @@ export default function ExpensesPage() {
                       <button
                         className="btn danger small"
                         disabled={deletingId === r.id}
-                        onClick={() => setPendingDelete(r)}
+                        onClick={() => {
+                          // مصروف مسير رواتب: لا حوار حذف أصلًا، بل
+                          // توجيه صريح لعكس الصرف من شاشة الرواتب
+                          if (isPayrollRunExpense(r)) {
+                            setNotice("");
+                            setError(
+                              payrollExpenseDeleteBlockMessage(r.description),
+                            );
+                          } else {
+                            setPendingDelete(r);
+                          }
+                        }}
                       >
                         {deletingId === r.id ? "جارٍ الحذف…" : "حذف"}
                       </button>

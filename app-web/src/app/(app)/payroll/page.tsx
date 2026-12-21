@@ -4,8 +4,19 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { getSupabase } from "@/lib/supabase";
 import { useCompany } from "@/lib/company-context";
 import { money, round2, today } from "@/lib/format";
-import { payrollLines, postJournalEntry } from "@/lib/accounting";
+import {
+  payrollLines,
+  postJournalEntry,
+  reverseJournalEntries,
+} from "@/lib/accounting";
 import { overdraftWarning } from "@/lib/cash-balance";
+import {
+  PAYROLL_MONTHS_AR,
+  canReversePayrollRun,
+  findPayrollRunExpenses,
+  payrollPeriodLabel,
+  reversePayrollRunPayment,
+} from "@/lib/payroll-reversal";
 import {
   STATUS_AR,
   type Employee,
@@ -15,14 +26,8 @@ import {
 } from "@/lib/types";
 import { ConfirmDialog } from "@/components/Dialog";
 
-const MONTHS_AR = [
-  "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
-  "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
-];
-
 function periodLabel(run: PayrollRun): string {
-  const [y, m] = run.period_start.split("-").map(Number);
-  return `رواتب ${MONTHS_AR[(m ?? 1) - 1]} ${y}`;
+  return payrollPeriodLabel(run.period_start);
 }
 
 function itemGross(i: PayrollItem): number {
@@ -57,6 +62,7 @@ export default function PayrollPage() {
   const [busy, setBusy] = useState(false);
   const [confirmPay, setConfirmPay] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmReverse, setConfirmReverse] = useState(false);
   const [payments, setPayments] = useState<Payment[]>([]);
 
   const selected = runs.find((r) => r.id === selectedId) ?? null;
@@ -194,7 +200,7 @@ export default function PayrollPage() {
       return;
     }
     setNotice(
-      `أُنشئ مسير رواتب ${MONTHS_AR[m - 1]} ${y} لـ${active.length} موظف — راجع البدلات والخصومات ثم اصرف.`,
+      `أُنشئ مسير رواتب ${PAYROLL_MONTHS_AR[m - 1]} ${y} لـ${active.length} موظف — راجع البدلات والخصومات ثم اصرف.`,
     );
     await load();
     setSelectedId(run.id);
@@ -403,6 +409,156 @@ export default function PayrollPage() {
     else await load();
   }
 
+  /**
+   * عكس صرف مسير مدفوع كاملًا: قيد عكسي لقيد المسير، إلغاء حركة
+   * الخزينة المرتبطة بمصروف الرواتب، حذف المصروف، إرجاع البنود
+   * pending والمسير مسودة قابلة للتعديل وإعادة الصرف. الترتيب
+   * وإيقاف العملية عند أي فشل في payroll-reversal.ts — المسير
+   * يبقى «مدفوع» حتى الخطوة الأخيرة فتبقى إعادة المحاولة ممكنة
+   * وآمنة (لا عكس قيد مرتين). لا عمود يربط المصروف بالمسير،
+   * فيُعرَف ببصمته (تصنيف رواتب + وصف الفترة + صافي المسير)؛
+   * أكثر من مطابق واحد يوقف العكس قبل أي كتابة للمراجعة اليدوية،
+   * وصفر مطابق (حُذف المصروف سابقًا أو فشل إنشاؤه) يعكس القيد
+   * وحده ويكمل.
+   */
+  async function reversePaidRun() {
+    if (!company || !selected || busy) return;
+    setConfirmReverse(false);
+    setError("");
+    setNotice("");
+    if (!canReversePayrollRun(selected.status)) {
+      setError("لا يمكن عكس صرف مسير غير مدفوع — لم يُغيَّر شيء.");
+      return;
+    }
+    setBusy(true);
+    const supabase = getSupabase();
+
+    // قراءة طازجة: الشاشة قد تكون قديمة (عُكس الصرف من تبويب آخر)
+    const { data: fresh, error: freshErr } = await supabase
+      .from("payroll_runs")
+      .select("id, period_start, status, total_net")
+      .eq("id", selected.id)
+      .eq("company_id", company.id)
+      .maybeSingle();
+    if (freshErr || !fresh) {
+      setError(
+        `تعذّر فحص حالة المسير: ${freshErr?.message ?? "المسير غير موجود"} — لم يُغيَّر شيء.`,
+      );
+      setBusy(false);
+      await load();
+      return;
+    }
+    if (!canReversePayrollRun(fresh.status)) {
+      setError(
+        `هذا المسير ليس مدفوعًا (حالته: ${STATUS_AR[fresh.status] ?? fresh.status}) — لا يمكن عكس صرفه، ولم يُغيَّر شيء.`,
+      );
+      setBusy(false);
+      await load();
+      return;
+    }
+    const label = payrollPeriodLabel(fresh.period_start);
+
+    const { data: expenseRows, error: expErr } = await supabase
+      .from("expenses")
+      .select("id, category, description, status, amount")
+      .eq("company_id", company.id)
+      .eq("category", "رواتب")
+      .eq("description", label)
+      .eq("status", "paid");
+    if (expErr) {
+      setError(`تعذّر فحص مصروف الرواتب: ${expErr.message} — لم يُغيَّر شيء.`);
+      setBusy(false);
+      return;
+    }
+    const candidates = findPayrollRunExpenses(expenseRows ?? [], {
+      label,
+      totalNet: Number(fresh.total_net),
+    });
+    if (candidates.length > 1) {
+      setError(
+        `يوجد ${candidates.length} مصروفات رواتب مطابقة لـ«${label}» بنفس الصافي — ` +
+          "العكس متوقف قبل أي تغيير حتى لا يُحذف مصروف يدوي بالخطأ. راجع شاشة المصروفات يدويًا أولًا.",
+      );
+      setBusy(false);
+      return;
+    }
+    const expenseId = candidates[0]?.id ?? null;
+
+    const result = await reversePayrollRunPayment({
+      reverseJournal: () =>
+        reverseJournalEntries({
+          companyId: company.id,
+          referenceType: "payroll_run",
+          referenceId: fresh.id,
+          description: `عكس صرف ${label}`,
+          reversalReferenceType: "payroll_run_reversal",
+        }),
+      cancelTreasury: async () => {
+        if (!expenseId) return null;
+        const { error: payErr } = await supabase
+          .from("payments")
+          .update({ status: "cancelled" })
+          .eq("company_id", company.id)
+          .eq("expense_id", expenseId)
+          .eq("status", "completed");
+        return payErr?.message ?? null;
+      },
+      deleteExpense: async () => {
+        if (!expenseId) return null;
+        const { data: deleted, error: err } = await supabase
+          .from("expenses")
+          .delete()
+          .eq("id", expenseId)
+          .eq("company_id", company.id)
+          .select("id");
+        if (err) return err.message;
+        // RLS قد يمنع الحذف بصمت (صفر صفوف) — لا ندّعي نجاحًا لم يحدث
+        return deleted?.length
+          ? null
+          : "تعذّر حذف مصروف الرواتب (ربما لا تملك الصلاحية).";
+      },
+      resetItems: async () => {
+        const { error: err } = await supabase
+          .from("payroll_items")
+          .update({ status: "pending", paid_at: null })
+          .eq("payroll_run_id", fresh.id)
+          .eq("company_id", company.id);
+        return err?.message ?? null;
+      },
+      resetRun: async () => {
+        const { data: updated, error: err } = await supabase
+          .from("payroll_runs")
+          .update({ status: "draft", paid_at: null, approved_by: null })
+          .eq("id", fresh.id)
+          .eq("company_id", company.id)
+          .eq("status", "paid")
+          .select("id");
+        if (err) return err.message;
+        return updated?.length
+          ? null
+          : "تعذّر إرجاع المسير إلى مسودة (ربما عُكس صرفه من مكان آخر أو لا تملك الصلاحية) — راجع حالته.";
+      },
+    });
+
+    setBusy(false);
+    if (result.ok) {
+      setNotice(
+        `عُكس صرف ${label}: عُكس قيد المسير بقيد عكسي` +
+          (expenseId
+            ? " وأُلغيت حركة الخزينة وحُذف مصروف الرواتب"
+            : " (لم يوجد مصروف رواتب مطابق، فلا حركة خزينة مرتبطة)") +
+          "، ورجع المسير مسودة — عدّله واصرفه من جديد عند الحاجة.",
+      );
+    } else {
+      setError(
+        `لم يكتمل عكس صرف ${label}: ${result.warnings.join(" ")} ` +
+          "عالج السبب وأعد المحاولة من نفس الزر (لن يُعكس القيد مرتين)، وراجع حالة المسير قبل إعادة الصرف.",
+      );
+    }
+    await load();
+    await loadItems();
+  }
+
   const cur = company?.currency === "EGP" ? "ج.م" : (company?.currency ?? "");
   const editable = selected?.status === "draft" || selected?.status === "approved";
 
@@ -516,6 +672,18 @@ export default function PayrollPage() {
                 )}
               </div>
             )}
+            {canReversePayrollRun(selected.status) && (
+              <button
+                className="btn danger"
+                disabled={busy}
+                onClick={() => {
+                  setError("");
+                  setConfirmReverse(true);
+                }}
+              >
+                {busy ? "جارٍ التنفيذ…" : "عكس صرف الرواتب"}
+              </button>
+            )}
           </div>
           {items.length === 0 ? (
             <div className="empty">هذا المسير بلا بنود</div>
@@ -596,6 +764,21 @@ export default function PayrollPage() {
           busy={busy}
           onConfirm={() => void cancelRun()}
           onCancel={() => setConfirmCancel(false)}
+        />
+      )}
+      {confirmReverse && selected && (
+        <ConfirmDialog
+          title="عكس صرف الرواتب"
+          message={
+            `عكس صرف ${periodLabel(selected)} بإجمالي صافي ${money(selected.total_net, cur)}؟ ` +
+            "سيُعكس قيد المسير بقيد عكسي (لا حذف للقيد الأصلي)، وتُلغى حركة الخزينة المرتبطة، " +
+            "ويُحذف مصروف الرواتب، ويرجع المسير مسودة قابلة للتعديل والصرف من جديد."
+          }
+          confirmLabel="عكس الصرف"
+          danger
+          busy={busy}
+          onConfirm={() => void reversePaidRun()}
+          onCancel={() => setConfirmReverse(false)}
         />
       )}
     </div>
